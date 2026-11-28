@@ -212,6 +212,15 @@ export class Database {
     return this.put('sources', source);
   }
 
+  public async updateSourceMetadata(
+    sourceId: number,
+    changes: Pick<SourceRecord, 'item_count' | 'last_sync_at'> & Partial<Pick<SourceRecord, 'epg_url' | 'exp_date' | 'max_connections' | 'active_cons'>>
+  ): Promise<void> {
+    const source = (await this.getSharedSources()).find((entry) => entry.id === sourceId);
+    if (!source) throw new Error('Source introuvable.');
+    await this.updateSource({ ...source, ...changes });
+  }
+
   public async upsertSource(source: Omit<SourceRecord, 'id'> & { id?: number }): Promise<number> {
     const existing = await this.getSharedSources();
     const match = existing.find(
@@ -340,6 +349,67 @@ export class Database {
       }
       try {
         localStorage.removeItem(`cnd_cat_counts_${k}`);
+      } catch {}
+    }
+  }
+
+  public async replaceSourceItems(sourceId: number, items: Omit<ItemRecord, 'id'>[]): Promise<void> {
+    if (!this.db || items.length === 0) throw new Error('Le catalogue reçu est vide.');
+
+    const seen = new Set<string>();
+    const prepared = items.map((item, index) => {
+      let stableHash = `${sourceId}_${item.stable_hash}`;
+      if (seen.has(stableHash)) stableHash = `${stableHash}_dup_${index}`;
+      seen.add(stableHash);
+      return { ...item, stable_hash: stableHash, name_index_key: nameIndexKey(item) };
+    });
+    const hashes = new Set(prepared.map(item => item.stable_hash));
+
+    for (let offset = 0; offset < prepared.length; offset += 2500) {
+      const batch = prepared.slice(offset, offset + 2500);
+      await new Promise<void>((resolve, reject) => {
+        const tx = this.db!.transaction(['items'], 'readwrite');
+        const store = tx.objectStore('items');
+        const hashIndex = store.index('stable_hash');
+        for (const item of batch) {
+          const request = hashIndex.get(item.stable_hash);
+          request.onsuccess = () => {
+            const previous = request.result as ItemRecord | undefined;
+            store.put({
+              ...item,
+              id: previous?.id,
+              is_favorite: previous?.is_favorite ?? item.is_favorite,
+              playback_position_ms: previous?.playback_position_ms ?? item.playback_position_ms,
+              duration_ms: previous?.duration_ms ?? item.duration_ms,
+            });
+          };
+        }
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error('Mise à jour du catalogue annulée.'));
+      });
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const tx = this.db!.transaction(['items', 'settings'], 'readwrite');
+      const store = tx.objectStore('items');
+      const request = store.index('source_id').openCursor(IDBKeyRange.only(sourceId));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const item = cursor.value as ItemRecord;
+        if (!hashes.has(item.stable_hash)) cursor.delete();
+        cursor.continue();
+      };
+      const settings = tx.objectStore('settings');
+      for (const kind of ['live', 'movie', 'series']) settings.delete(`categories_${kind}`);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('Nettoyage du catalogue annulé.'));
+    });
+
+    for (const kind of ['live', 'movie', 'series']) {
+      try {
+        localStorage.removeItem(`cnd_categories_${kind}`);
+        localStorage.removeItem(`cnd_cat_counts_${kind}`);
       } catch {}
     }
   }

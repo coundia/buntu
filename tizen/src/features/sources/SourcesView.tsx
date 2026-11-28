@@ -25,6 +25,8 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
   const [subview, setSubview] = createSignal<SourcesSubview>(HouseholdStore.getInstance().getHouseholdInfo() ? 'list' : 'household');
   const [sourceToEdit, setSourceToEdit] = createSignal<SourceRecord | null>(null);
   const [sourceToDelete, setSourceToDelete] = createSignal<SourceRecord | null>(null);
+  const [refreshingSourceId, setRefreshingSourceId] = createSignal<number | null>(null);
+  const [refreshMessage, setRefreshMessage] = createSignal('');
   const [isDeleting, setIsDeleting] = createSignal(false);
   const [deleteError, setDeleteError] = createSignal('');
   const store = HouseholdStore.getInstance();
@@ -32,6 +34,7 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
   const [focusId] = spatialNav.getFocusSignal();
 
   let keyUnsub: (() => void) | null = null;
+  let mounted = true;
 
   const loadSources = async () => {
     const list = await Database.getInstance().getSources();
@@ -63,6 +66,7 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
           id: `source-item-${s.id}`,
           onSelect: () => editSource(s),
         },
+        { id: `source-refresh-${s.id}`, onSelect: () => void refreshSource(s) },
         { id: `source-edit-${s.id}`, onSelect: () => editSource(s) },
         {
           id: `source-del-${s.id}`,
@@ -75,8 +79,33 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
   };
 
   const editSource = (source: SourceRecord) => {
+    if (refreshingSourceId() !== null) return;
     setSourceToEdit(source);
     setSubview('edit');
+  };
+
+  const refreshSource = async (source: SourceRecord) => {
+    if (refreshingSourceId() !== null) return;
+    setRefreshingSourceId(source.id);
+    setRefreshMessage('Récupération des données depuis le serveur…');
+    announce('Actualisation des données en cours.');
+    try {
+      const count = await CndEngine.getInstance().refreshSource(source.id, (message) => {
+        if (mounted) setRefreshMessage(message);
+      });
+      await loadSources();
+      if (!mounted) return;
+      const message = `Données actualisées : ${count} contenus.`;
+      setRefreshMessage(message);
+      announce(message);
+    } catch {
+      if (!mounted) return;
+      const message = 'Actualisation impossible. Vérifiez la connexion et les identifiants de la source.';
+      setRefreshMessage(message);
+      announce(message);
+    } finally {
+      if (mounted) setRefreshingSourceId(null);
+    }
   };
   const closeEditor = () => {
     setSourceToEdit(null);
@@ -85,7 +114,7 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
   };
 
   const promptDelete = (s: SourceRecord) => {
-    if (isDeleting()) return;
+    if (isDeleting() || refreshingSourceId() !== null) return;
     setDeleteError('');
     setSourceToDelete(s);
     spatialNav.openModal([[
@@ -151,6 +180,7 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
   });
 
   onCleanup(() => {
+    mounted = false;
     if (sourceToDelete()) spatialNav.closeModal();
     if (keyUnsub) keyUnsub();
     if (syncUnsub) syncUnsub();
@@ -234,6 +264,9 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
                   : t('sources.countSingle', { count: sources().length })}
               </p>
               <p class="buntu-return-hint">{t('sources.returnHome')}</p>
+              <Show when={refreshMessage()}>
+                <p role="status" class="buntu-source-refresh-status">{refreshMessage()}</p>
+              </Show>
             </div>
             <div class="buntu-simple-actions">
               <button
@@ -334,13 +367,26 @@ export const SourcesView: Component<SourcesViewProps> = (props) => {
                     <button
                       id={`source-edit-${source.id}`}
                       tabindex="-1"
+                      disabled={refreshingSourceId() !== null}
                       class={`tv-btn ${focusId() === `source-edit-${source.id}` ? 'focused' : ''}`}
                       onClick={(e) => { e.stopPropagation(); editSource(source); }}
                       style={{ 'margin-right': '16px' }}
                     >{t('common.edit')}</button>
                     <button
+                      id={`source-refresh-${source.id}`}
+                      type="button"
+                      tabindex="-1"
+                      aria-label={`Actualiser les données de ${source.name} depuis le serveur`}
+                      disabled={refreshingSourceId() !== null || (source.source_type === 'm3u' ? !source.url : !source.server || !source.username || !source.password)}
+                      class={`tv-btn ${focusId() === `source-refresh-${source.id}` ? 'focused' : ''}`}
+                      onClick={(e) => { e.stopPropagation(); void refreshSource(source); }}
+                    >
+                      {refreshingSourceId() === source.id ? 'Actualisation…' : 'Actualiser'}
+                    </button>
+                    <button
                       id={`source-del-${source.id}`}
                       tabindex="-1"
+                      disabled={refreshingSourceId() !== null}
                       aria-label={`${t('common.delete')} ${source.name}`}
                       class={`tv-btn tv-btn-danger ${focusId() === `source-del-${source.id}` ? 'focused' : ''}`}
                       style={{ padding: '10px 18px', 'font-size': '16px' }}
