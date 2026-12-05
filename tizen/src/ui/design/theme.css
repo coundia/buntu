@@ -3727,6 +3727,13 @@ html, body, #root {
 .buntu-home-brand img { width: 54px; height: 54px; margin-right: 16px; border-radius: 12px; }
 .buntu-home-brand > span:first-of-type { font-size: 32px; font-weight: 800; color: var(--buntu-gold); }
 .buntu-home-brand-caption { margin-left: auto; font-size: 20px; color: var(--buntu-text-muted); }
+.buntu-global-internet-status { position: fixed; top: 20px; right: 24px; z-index: 10000; pointer-events: none; }
+.buntu-internet-indicator { display: flex; align-items: center; flex-shrink: 0; pointer-events: auto; }
+.buntu-internet-status { width: 12px; height: 12px; border: 2px solid #0b0d12; border-radius: 50%; background: #ffad42; }
+.buntu-internet-status[data-status="available"] { background: #43db85; }
+.buntu-internet-status[data-status="offline"] { background: #ff6262; }
+.buntu-internet-refresh { margin-left: 6px; padding: 0 5px; border: 0; background: transparent; color: var(--buntu-text-muted); font-size: 20px; cursor: pointer; }
+.buntu-internet-refresh:focus, .buntu-internet-refresh.focused { color: var(--buntu-gold); outline: none; }
 .buntu-home-clock { margin-left: 36px; font-size: 32px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--buntu-text); white-space: nowrap; }
 .buntu-home-heading { margin: 5vh 0 4vh; flex-shrink: 0; }
 .buntu-home-heading p { margin: 0 0 12px; font-size: 15px; letter-spacing: 3px; color: var(--buntu-gold); }
@@ -3761,6 +3768,9 @@ html, body, #root {
 .buntu-home-shortcut.focused, .buntu-home-shortcut:focus { border-color: var(--buntu-gold); color: white; background: #242d3e; outline: none; }
 .buntu-home-footer p { margin: 0 0 0 auto; font-size: 17px; color: var(--buntu-text-muted); }
 .buntu-home-footer p span { margin-left: 24px; }
+.buntu-home-footer .buntu-home-footer-status { min-width: 300px; text-align: right; }
+.buntu-home-footer-status strong { color: var(--buntu-gold); font-variant-numeric: tabular-nums; }
+.buntu-source-refresh-status { margin-top: 8px; color: var(--buntu-cyan); font-size: 16px; }
 @media (max-height: 800px) {
   .buntu-home-brand img { width: 40px; height: 40px; }
   .buntu-home-heading h1 { font-size: 34px; }

@@ -112,6 +112,7 @@ export class CndEngine {
   private categoriesMemCache = new Map<string, string[]>();
   private seriesDetailsCache = new Map<string, SeriesDetails>();
   private movieInfoCache = new Map<string, MovieInfo | null>();
+  private refreshingSource = false;
 
   public static getInstance(): CndEngine {
     if (!CndEngine.instance) {
@@ -178,6 +179,36 @@ export class CndEngine {
     this.categoriesMemCache.clear();
   }
 
+  public async refreshSource(sourceId: number, onProgress?: SyncProgressCallback): Promise<number> {
+    if (this.refreshingSource) throw new Error('Une actualisation est déjà en cours.');
+    this.refreshingSource = true;
+    try {
+      const source = (await this.db.getSources()).find((entry) => entry.id === sourceId);
+      if (!source) throw new Error('Source introuvable.');
+      if (source.source_type === 'm3u' && source.url) {
+        return await this.syncPlaylist(
+          { name: source.name, url: source.url, sourceType: 'm3u' },
+          onProgress,
+          source,
+        );
+      }
+      if (source.source_type === 'xtream' && source.server && source.username && source.password) {
+        return await this.syncXtreamSource(
+          source.name,
+          source.server,
+          source.username,
+          source.password,
+          source.epg_url,
+          onProgress,
+          source,
+        );
+      }
+      throw new Error('Coordonnées de la source indisponibles.');
+    } finally {
+      this.refreshingSource = false;
+    }
+  }
+
   /**
    * Source Synchronization.
    */
@@ -185,7 +216,7 @@ export class CndEngine {
    * Saves an account, never twice: an account already here (same uuid, or same identity computed in Rust:
    * added from another device, re-synchronised, typed again) is updated and keeps its uuid and its name.
    */
-  private async saveSource(source: Omit<SourceRecord, 'id'>): Promise<number> {
+  private async saveSource(source: Omit<SourceRecord, 'id'> & { id?: number }): Promise<number> {
     const same = await findSameAccount(source, await this.db.getSources())
       || await findSameAccount(source, await this.db.getSharedSources());
     if (same?.local_override) {
@@ -212,7 +243,8 @@ export class CndEngine {
     username: string,
     password: string,
     epgUrl?: string,
-    onProgress?: SyncProgressCallback
+    onProgress?: SyncProgressCallback,
+    existing?: SourceRecord
   ): Promise<number> {
     const base = server.trim().replace(/\/+$/, '');
     const u = encodeURIComponent(username.trim());
@@ -233,7 +265,8 @@ export class CndEngine {
       const fallbackUrl = `${base}/get.php?username=${u}&password=${p}&type=m3u_plus&output=ts`;
       return this.syncPlaylist(
         { name, url: fallbackUrl, sourceType: 'xtream', server: base, username: username.trim(), password, epgUrl },
-        onProgress
+        onProgress,
+        existing
       );
     }
 
@@ -263,7 +296,8 @@ export class CndEngine {
       try {
         const res = await this.net.get<any[]>(`${apiBase}&action=${action}`, {}, 'json');
         return Array.isArray(res.data) ? res.data : [];
-      } catch {
+      } catch (error) {
+        if (existing) throw error;
         return [];
       }
     };
@@ -286,18 +320,20 @@ export class CndEngine {
       const fallbackUrl = `${base}/get.php?username=${u}&password=${p}&type=m3u_plus&output=ts`;
       return this.syncPlaylist(
         { name, url: fallbackUrl, sourceType: 'xtream', server: base, username: username.trim(), password, epgUrl },
-        onProgress
+        onProgress,
+        existing
       );
     }
 
     onProgress?.(`Préparation de ${totalCount} contenus…`, 76);
-    const uuid = 'src_' + Date.now();
+    const uuid = existing?.uuid || 'src_' + Date.now();
     const resolvedEpgUrl = epgUrl || `${base}/xmltv.php?username=${u}&password=${p}`;
     const expDate = userInfo?.exp_date ? Number(userInfo.exp_date) || undefined : undefined;
     const maxConnections = userInfo?.max_connections ? Number(userInfo.max_connections) || undefined : undefined;
     const activeCons = userInfo?.active_cons != null ? Number(userInfo.active_cons) || 0 : undefined;
 
     const sourceId = await this.saveSource({
+      id: existing?.id,
       uuid,
       name,
       source_type: 'xtream',
@@ -398,10 +434,17 @@ export class CndEngine {
       });
     }
 
-    await this.db.insertItemsBatch(itemRecords, (saved, total) => {
-      const pct = 80 + Math.round((saved / Math.max(1, total)) * 20);
-      onProgress?.(`Enregistrement sur la TV : ${saved} / ${total} contenus…`, pct);
-    });
+    if (existing) {
+      await this.db.replaceSourceItems(sourceId, itemRecords);
+      await this.db.updateSourceMetadata(sourceId, { epg_url: resolvedEpgUrl, exp_date: expDate, max_connections: maxConnections, active_cons: activeCons, item_count: itemRecords.length, last_sync_at: Date.now() });
+      this.seriesDetailsCache.clear();
+      this.movieInfoCache.clear();
+    } else {
+      await this.db.insertItemsBatch(itemRecords, (saved, total) => {
+        const pct = 80 + Math.round((saved / Math.max(1, total)) * 20);
+        onProgress?.(`Enregistrement sur la TV : ${saved} / ${total} contenus…`, pct);
+      });
+    }
 
     this.categoriesMemCache.clear();
     onProgress?.(`${itemRecords.length} contenus importés avec succès !`, 100);
@@ -410,7 +453,8 @@ export class CndEngine {
 
   private async syncPlaylist(
     src: { name: string; url: string; sourceType: 'm3u' | 'xtream'; server?: string; username?: string; password?: string; epgUrl?: string },
-    onProgress?: SyncProgressCallback
+    onProgress?: SyncProgressCallback,
+    existing?: SourceRecord
   ): Promise<number> {
     const { name, url } = src;
     onProgress?.('Téléchargement de la liste M3U…', 12);
@@ -421,7 +465,7 @@ export class CndEngine {
     }
 
     onProgress?.('Analyse WebAssembly des chaînes et films…', 45);
-    const uuid = 'src_' + Date.now();
+    const uuid = existing?.uuid || 'src_' + Date.now();
     const { header, items } = await this.worker.parseM3uChunk(resp.data, uuid);
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -430,6 +474,7 @@ export class CndEngine {
 
     onProgress?.(`Enregistrement de ${items.length} contenus…`, 75);
     const sourceId = await this.saveSource({
+      id: existing?.id,
       uuid,
       name,
       source_type: src.sourceType,
@@ -469,10 +514,17 @@ export class CndEngine {
       plot: it.plot,
     }));
 
-    await this.db.insertItemsBatch(itemRecords, (saved, total) => {
-      const pct = 78 + Math.round((saved / Math.max(1, total)) * 22);
-      onProgress?.(`Enregistrement sur la TV : ${saved} / ${total} contenus…`, pct);
-    });
+    if (existing) {
+      await this.db.replaceSourceItems(sourceId, itemRecords);
+      await this.db.updateSourceMetadata(sourceId, { epg_url: src.epgUrl || header.epg_url, item_count: itemRecords.length, last_sync_at: Date.now() });
+      this.seriesDetailsCache.clear();
+      this.movieInfoCache.clear();
+    } else {
+      await this.db.insertItemsBatch(itemRecords, (saved, total) => {
+        const pct = 78 + Math.round((saved / Math.max(1, total)) * 22);
+        onProgress?.(`Enregistrement sur la TV : ${saved} / ${total} contenus…`, pct);
+      });
+    }
     this.categoriesMemCache.clear();
     onProgress?.(`${items.length} contenus importés avec succès !`, 100);
     return items.length;

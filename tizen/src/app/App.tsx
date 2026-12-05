@@ -29,6 +29,7 @@ import { zapContext } from '../core/navigation/ZapContext';
 import { createZapDebouncer } from '../core/engine/livePlayerHelpers';
 import { LocalSyncService } from '../core/sync/LocalSyncService';
 import { RemotePlaybackCoordinator } from '../core/remote/RemotePlayback';
+import { InternetStatusDot } from '../ui/design/InternetStatusDot';
 
 export type ScreenRoute =
   | 'home'
@@ -63,6 +64,7 @@ export const App: Component = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = createSignal(false);
   const [homeSection, setHomeSection] = createSignal<HomeSection>('live');
   const [canRecall, setCanRecall] = createSignal(false);
+  const [internetRefreshKey, setInternetRefreshKey] = createSignal(0);
   const [isZapPending, setIsZapPending] = createSignal(false);
   const [focusId] = spatialNav.getFocusSignal();
   const showSidebar = () => !['home', 'player', 'live', 'movies', 'series', 'details', 'sources', 'devices', 'settings', 'profiles'].includes(currentRoute());
@@ -403,6 +405,13 @@ export const App: Component = () => {
     <div
       class={`app-root ${currentRoute() === 'player' ? 'video-mode' : ''}`}
     >
+      <div class="buntu-global-internet-status">
+        <InternetStatusDot
+          refreshKey={internetRefreshKey()}
+          showRefresh={currentRoute() === 'home'}
+          onRefresh={() => setInternetRefreshKey((key) => key + 1)}
+        />
+      </div>
       {/* Catalogues use their own title and categories; BACK returns to the home chooser. */}
       {showSidebar() && (
         <aside
@@ -504,6 +513,7 @@ export const App: Component = () => {
               initialSection={homeSection()}
               onOpen={navigateTo}
               onExit={openExitDialog}
+              onRefreshInternet={() => setInternetRefreshKey((key) => key + 1)}
               onResume={(item) => (item.kind === 'series' ? handleSelectDetails(item) : void handlePlayItem(item))}
             />
           </Match>

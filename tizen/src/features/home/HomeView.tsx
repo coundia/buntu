@@ -13,6 +13,7 @@ interface HomeViewProps {
   initialSection: HomeSection;
   onOpen: (route: HomeDestination) => void;
   onExit: () => void;
+  onRefreshInternet?: () => void;
   /** OK on the « Reprendre » card: the last thing watched. */
   onResume?: (item: ItemRecord) => void;
 }
@@ -37,6 +38,11 @@ export const HomeView: Component<HomeViewProps> = (props) => {
     return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   };
   const [time, setTime] = createSignal(localTime());
+  const [speedTestState, setSpeedTestState] = createSignal<'idle' | 'running' | 'done' | 'error' | 'cancelled'>('idle');
+  const [speedTestProgress, setSpeedTestProgress] = createSignal('');
+  const [speedMbps, setSpeedMbps] = createSignal<number | null>(null);
+  let speedTestController: AbortController | null = null;
+  let speedTestRun = 0;
   const [resume, setResume] = createSignal<ItemRecord | null>(null);
   const [sourceExpiries, setSourceExpiries] = createSignal<{ id: number; name: string; info: SourceExpiryInfo }[]>([]);
   const shortcuts: { route: HomeDestination; titleKey: TranslationKey }[] = [
@@ -45,6 +51,53 @@ export const HomeView: Component<HomeViewProps> = (props) => {
     { route: 'settings', titleKey: 'home.settings' },
   ];
 
+  const runSpeedTest = async () => {
+    if (speedTestState() === 'running') {
+      speedTestRun += 1;
+      if (speedTestController) speedTestController.abort();
+      speedTestController = null;
+      setSpeedTestState('cancelled');
+      setSpeedTestProgress('Test arrêté');
+      return;
+    }
+
+    const runId = ++speedTestRun;
+    const sizes = [1, 2, 4].map((megabytes) => megabytes * 1024 * 1024);
+    let totalBytes = 0;
+    let totalDurationMs = 0;
+    setSpeedMbps(null);
+    setSpeedTestState('running');
+    setSpeedTestProgress('Mesure du débit descendant…');
+
+    try {
+      for (let index = 0; index < sizes.length; index += 1) {
+        const controller = new AbortController();
+        speedTestController = controller;
+        const startedAt = performance.now();
+        const response = await fetch(
+          `https://speed.cloudflare.com/__down?bytes=${sizes[index]}&buntu=${Date.now()}-${index}`,
+          { cache: 'no-store', credentials: 'omit', signal: controller.signal },
+        );
+        if (!response.ok) throw new Error('Réponse du serveur de mesure invalide.');
+        const data = await response.arrayBuffer();
+        if (runId !== speedTestRun) return;
+        totalDurationMs += performance.now() - startedAt;
+        totalBytes += data.byteLength;
+        setSpeedTestProgress(`Mesure ${index + 1}/${sizes.length}…`);
+      }
+
+      setSpeedMbps(totalBytes * 8 / totalDurationMs / 1000);
+      setSpeedTestState('done');
+      setSpeedTestProgress('Débit descendant mesuré');
+    } catch {
+      if (runId !== speedTestRun) return;
+      setSpeedTestState('error');
+      setSpeedTestProgress('Test impossible. Vérifiez la connexion Internet.');
+    } finally {
+      if (runId === speedTestRun) speedTestController = null;
+    }
+  };
+
   onMount(() => {
     const updateTime = () => setTime(localTime());
     const clock = setInterval(updateTime, 1000);
@@ -52,12 +105,16 @@ export const HomeView: Component<HomeViewProps> = (props) => {
     onCleanup(() => {
       clearInterval(clock);
       document.removeEventListener('visibilitychange', updateTime);
+      speedTestRun += 1;
+      if (speedTestController) speedTestController.abort();
     });
     spatialNav.setHeader([]);
     const buildGrid = (withResume: boolean) => {
       const rows = [
         sections.map((section) => ({ id: `home-${section.route}`, onSelect: () => props.onOpen(section.route) })),
         [
+          { id: 'home-internet-refresh', onSelect: () => props.onRefreshInternet?.() },
+          { id: 'home-speed-test', onSelect: () => void runSpeedTest() },
           ...shortcuts.map((shortcut) => ({ id: `home-${shortcut.route}`, onSelect: () => props.onOpen(shortcut.route) })),
           { id: 'home-exit', onSelect: props.onExit },
         ],
@@ -173,6 +230,16 @@ export const HomeView: Component<HomeViewProps> = (props) => {
       </div>
       <footer class="buntu-home-footer">
         <div class="buntu-home-shortcuts">
+          <button
+            type="button"
+            tabindex="-1"
+            id="home-speed-test"
+            aria-label={speedTestState() === 'running' ? 'Arrêter le test de débit' : 'Tester le débit Internet'}
+            class={`buntu-home-shortcut ${focusId() === 'home-speed-test' ? 'focused' : ''}`}
+            onClick={() => void runSpeedTest()}
+          >
+            {speedTestState() === 'running' ? 'Arrêter le test' : 'Tester le débit'}
+          </button>
           <For each={shortcuts}>{(shortcut) => (
             <button type="button" tabindex="-1" id={`home-${shortcut.route}`}
               class={`buntu-home-shortcut ${focusId() === `home-${shortcut.route}` ? 'focused' : ''}`}
@@ -182,7 +249,13 @@ export const HomeView: Component<HomeViewProps> = (props) => {
             class={`buntu-home-shortcut ${focusId() === 'home-exit' ? 'focused' : ''}`}
             onClick={props.onExit}>{t('home.exit')}</button>
         </div>
-        <p>{t('home.footerChoose')} <span>{t('home.footerOpen')}</span></p>
+        <p class="buntu-home-footer-status" aria-live="polite">
+          <Show when={speedMbps() !== null}>
+            <strong>{speedMbps()!.toFixed(1)} Mb/s</strong> · débit descendant
+          </Show>
+          <Show when={speedTestProgress()}>{speedTestProgress()}</Show>
+          <Show when={!speedTestProgress()}>{t('home.footerChoose')} <span>{t('home.footerOpen')}</span></Show>
+        </p>
       </footer>
     </section>
   );
